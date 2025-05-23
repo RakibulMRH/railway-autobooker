@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>BD Railway Auto Book</title>
+    <style>
+      body {
+        width: 320px;
+        font-family: Arial, sans-serif;
+        margin: 0;
+        padding: 15px;
+      }
+      h2 {
+        color: #1a73e8;
+        margin-top: 0;
+      }
+      .status {
+        padding: 8px;
+        margin: 10px 0;
+        border-radius: 4px;
+      }
+      .active {
+        background-color: #e6f4ea;
+        color: #137333;
+      }
+      .inactive {
+        background-color: #fce8e6;
+        color: #c5221f;
+      }
+      .scheduled {
+        background-color: #fef7e0;
+        color: #b06000;
+      }
+      button {
+        background-color: #1a73e8;
+        color: white;
+        border: none;
+        padding: 8px 16px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-weight: bold;
+        margin-top: 8px;
+      }
+      button:hover {
+        background-color: #185abc;
+      }
+      .config-summary {
+        background-color: #f1f3f4;
+        padding: 10px;
+        border-radius: 4px;
+        margin: 10px 0;
+        font-size: 14px;
+      }
+      .config-summary p {
+        margin: 5px 0;
+      }
+      .footer {
+        font-size: 12px;
+        text-align: center;
+        margin-top: 15px;
+      }
+      .footer a {
+        color: #1a73e8;
+        text-decoration: none;
+      }
+      .schedule-section {
+        margin-top: 15px;
+        padding: 10px;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+      }
+      input[type="datetime-local"] {
+        width: 100%;
+        padding: 5px;
+        margin-bottom: 10px;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+      }
+    </style>
+  </head>
+  <body>
+    <h2>BD Railway Auto Book</h2>
+
+    <div id="statusBox" class="status inactive">Extension is inactive</div>
+
+    <div class="config-summary">
+      <h3>Current Configuration:</h3>
+      <div id="configSummary">
+        <p>Loading configuration...</p>
+      </div>
+    </div>
+
+    <div class="schedule-section">
+      <h3>Schedule Booking</h3>
+      <p>Set a time when tickets will be available:</p>
+      <input type="datetime-local" id="scheduleTime" />
+      <button id="setScheduleBtn">Set Schedule</button>
+      <button id="clearScheduleBtn" style="background-color: #5f6368">
+        Clear Schedule
+      </button>
+      <p id="scheduleStatus" style="font-size: 13px; color: #5f6368"></p>
+    </div>
+
+    <button id="toggleBtn">Enable Extension</button>
+    <button id="optionsBtn">Open Settings</button>
+
+    <div class="footer">
+      <a href="options.html" target="_blank">Configure Targets</a> |
+      <span id="version">v1.0</span>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

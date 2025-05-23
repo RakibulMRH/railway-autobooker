@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "BD Railway Auto Book Extension",
+  "version": "1.0",
+  "description": "Auto-click BOOK NOW, select best bogie, and intelligently select seats on Bangladesh Railway e-ticket website",
+  "permissions": ["storage"],
+  "action": {
+    "default_popup": "popup.html"
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["*://eticket.railway.gov.bd/*"],
+      "js": ["content.js"]
+    }
+  ],
+  "options_page": "options.html"
+}

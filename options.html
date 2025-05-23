@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>BD Railway Auto Book - Settings</title>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        max-width: 800px;
+        margin: 0 auto;
+        padding: 20px;
+        background-color: #f9f9f9;
+      }
+      h1 {
+        color: #1a73e8;
+      }
+      .section {
+        background-color: white;
+        border-radius: 8px;
+        padding: 20px;
+        margin-bottom: 20px;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+      }
+      .form-group {
+        margin-bottom: 15px;
+      }
+      label {
+        display: block;
+        margin-bottom: 5px;
+        font-weight: bold;
+      }
+      input,
+      select {
+        width: 100%;
+        padding: 8px;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+        box-sizing: border-box;
+      }
+      button {
+        background-color: #1a73e8;
+        color: white;
+        border: none;
+        padding: 10px 15px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-weight: bold;
+      }
+      button:hover {
+        background-color: #185abc;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 10px;
+      }
+      th,
+      td {
+        padding: 12px;
+        text-align: left;
+        border-bottom: 1px solid #ddd;
+      }
+      th {
+        background-color: #f1f3f4;
+      }
+      .actions {
+        display: flex;
+        gap: 5px;
+      }
+      .btn-edit {
+        background-color: #fbbc05;
+      }
+      .btn-delete {
+        background-color: #ea4335;
+      }
+      .btn-edit:hover {
+        background-color: #f9a825;
+      }
+      .btn-delete:hover {
+        background-color: #d93025;
+      }
+      .hint {
+        color: #5f6368;
+        font-size: 14px;
+        margin-top: 5px;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>BD Railway Auto Book - Settings</h1>
+
+    <div class="section">
+      <h2>Add Train Configuration</h2>
+      <form id="configForm">
+        <div class="form-group">
+          <label for="trainName">Train Name:</label>
+          <input
+            type="text"
+            id="trainName"
+            placeholder="e.g. BHRAMMAPUTRA EXPRESS (744)"
+            required
+          />
+          <p class="hint">
+            Enter the exact train name as it appears on the website
+          </p>
+        </div>
+
+        <div class="form-group">
+          <label for="seatClass">Seat Class:</label>
+          <input
+            type="text"
+            id="seatClass"
+            placeholder="e.g. SNIGDHA"
+            required
+          />
+          <p class="hint">
+            Enter the exact seat class name as it appears on the website
+          </p>
+        </div>
+
+        <div class="form-group">
+          <label for="seatCount">Number of Seats to Book:</label>
+          <input
+            type="number"
+            id="seatCount"
+            min="1"
+            max="4"
+            value="3"
+            required
+          />
+          <p class="hint">Maximum 4 seats allowed per transaction</p>
+        </div>
+
+        <div class="form-group">
+          <label for="avoidEdgeSeats">Avoid Edge Seats Count:</label>
+          <input type="number" id="avoidEdgeSeats" min="0" max="10" value="8" />
+          <p class="hint">
+            Number of seats to avoid at the beginning and end of each coach
+          </p>
+        </div>
+
+        <input type="hidden" id="editIndex" value="-1" />
+        <button type="submit" id="saveBtn">Add Configuration</button>
+        <button
+          type="button"
+          id="cancelBtn"
+          style="display: none; background-color: #5f6368"
+        >
+          Cancel Edit
+        </button>
+      </form>
+    </div>
+
+    <div class="section">
+      <h2>Train Configurations</h2>
+      <table id="configTable">
+        <thead>
+          <tr>
+            <th>Train Name</th>
+            <th>Seat Class</th>
+            <th>Seat Count</th>
+            <th>Avoid Edge</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="configList">
+          <!-- Will be populated dynamically -->
+        </tbody>
+      </table>
+      <p id="noConfigsMessage" style="text-align: center; color: #5f6368">
+        No configurations added yet.
+      </p>
+    </div>
+
+    <script src="options.js"></script>
+  </body>
+</html>

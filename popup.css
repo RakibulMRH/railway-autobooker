@@ -1,0 +1,106 @@
+body {
+  font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+  margin: 0;
+  padding: 15px;
+  background-color: #f4f7f6;
+  color: #333;
+  width: 380px; /* Increased width */
+}
+
+.container {
+  display: flex;
+  flex-direction: column;
+}
+
+h1 {
+  font-size: 22px;
+  color: #2c3e50;
+  text-align: center;
+  margin-top: 0;
+  margin-bottom: 5px;
+}
+
+.sub-heading {
+  font-size: 14px;
+  color: #7f8c8d;
+  text-align: center;
+  margin-bottom: 20px;
+}
+
+.form-group {
+  margin-bottom: 18px; /* Increased margin */
+}
+
+label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 8px; /* Increased margin */
+  color: #34495e;
+}
+
+input[type="date"],
+input[type="time"],
+input[type="number"],
+input[type="text"],
+select {
+  width: calc(100% - 20px); /* Adjust for padding */
+  padding: 12px 10px; /* Increased padding */
+  border: 1px solid #bdc3c7;
+  border-radius: 5px;
+  box-sizing: border-box;
+  font-size: 15px; /* Increased font size */
+  background-color: #fff;
+  transition: border-color 0.3s;
+}
+
+input[type="date"]:focus,
+input[type="time"]:focus,
+input[type="number"]:focus,
+input[type="text"]:focus,
+select:focus {
+  border-color: #3498db;
+  outline: none;
+}
+
+button {
+  background-color: #3498db;
+  color: white;
+  padding: 12px 15px; /* Increased padding */
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 16px;
+  font-weight: 600;
+  transition: background-color 0.3s;
+  margin-top: 10px;
+  width: 100%;
+}
+
+button:hover {
+  background-color: #2980b9;
+}
+
+#clearScheduleButton {
+  background-color: #e74c3c;
+  margin-top: 8px;
+}
+#clearScheduleButton:hover {
+  background-color: #c0392b;
+}
+
+#status {
+  margin-top: 15px;
+  text-align: center;
+  font-size: 14px;
+  min-height: 20px;
+}
+
+#websiteTimePopupPlaceholder {
+  font-size: 12px;
+  color: #555;
+  margin-top: 15px;
+  padding: 10px;
+  background-color: #ecf0f1;
+  border-left: 3px solid #3498db;
+  border-radius: 3px;
+}
