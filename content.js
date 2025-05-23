@@ -13,10 +13,10 @@
 
     // Constants
     MAX_SYSTEM_SELECTABLE_SEATS: 4, // System limit for a single booking transaction
-    CLICK_BATCH_DELAY_MS: 10, // ⚡ REDUCED from 50ms - Tiny delay between initiating clicks in a batch
-    POST_BATCH_RETRY_DELAY_MS: 50, // ⚡ REDUCED from 200ms - Minimum delay for DOM updates
-    SEAT_CONFIRMATION_TIMEOUT_MS: 2000, // ⚡ REDUCED from 3500ms - Maximum time to wait for seat confirmation
-    SEAT_MAP_LOAD_TIMEOUT_MS: 5000, // ⚡ REDUCED from 10000ms - Maximum wait for seat map to load
+    CLICK_BATCH_DELAY_MS: 10, //  REDUCED from 50ms - Tiny delay between initiating clicks in a batch
+    POST_BATCH_RETRY_DELAY_MS: 50, //  REDUCED from 200ms - Minimum delay for DOM updates
+    SEAT_CONFIRMATION_TIMEOUT_MS: 2000, //  REDUCED from 3500ms - Maximum time to wait for seat confirmation
+    SEAT_MAP_LOAD_TIMEOUT_MS: 5000, //  REDUCED from 10000ms - Maximum wait for seat map to load
 
     // State
     mainObserver: null,
@@ -129,7 +129,7 @@
 
     // Schedule to start at the specified time
     extension.scheduledTimeoutId = setTimeout(() => {
-      R_LOG("⏰ Scheduled time reached! Starting observations.");
+      R_LOG(" Scheduled time reached! Starting observations.");
       startObserving();
       immediatelyCheckForTrains();
     }, timeUntilBooking);
@@ -172,7 +172,7 @@
                   ?.nextElementSibling?.querySelector(".book-now-btn");
                 if (bookBtn && !bookBtn.disabled) {
                   R_LOG(
-                    `🚀 BOOK NOW button found for ${config.trainName} - ${config.seatClass}! Clicking...`
+                    ` BOOK NOW button found for ${config.trainName} - ${config.seatClass}! Clicking...`
                   );
 
                   // Set current configuration before clicking
@@ -187,7 +187,7 @@
                   if (extension.mainObserver)
                     extension.mainObserver.disconnect();
 
-                  // ⚡ OPTIMIZED: Directly proceed to bogie selection without delay
+                  //  OPTIMIZED: Directly proceed to bogie selection without delay
                   selectBestBogie();
                   return;
                 }
@@ -262,7 +262,7 @@
           ) {
             const targetNode = mutation.target;
             if (targetNode.classList.contains("seat-selected")) {
-              R_LOG(`✅ Seat ${targetNode.title} successfully selected!`);
+              R_LOG(` Seat ${targetNode.title} successfully selected!`);
               clearTimeout(timeoutId);
               obs.disconnect();
               resolve({ title: targetNode.title, success: true });
@@ -450,7 +450,7 @@
       for (const seatObj of seatsForThisBatch) {
         extension.attemptedSeatTitlesInThisRun.add(seatObj.title); // Mark as attempted for this entire run
         clickPromises.push(clickSeatAndWait(seatObj.element));
-        // ⚡ OPTIMIZED: Minimal delay between clicks in batch for DOM stability
+        //  OPTIMIZED: Minimal delay between clicks in batch for DOM stability
         if (seatsForThisBatch.length > 1) {
           await new Promise((r) =>
             setTimeout(r, extension.CLICK_BATCH_DELAY_MS)
@@ -512,7 +512,7 @@
         break;
       }
 
-      // ⚡ OPTIMIZED: Minimal delay between batches for DOM stability
+      //  OPTIMIZED: Minimal delay between batches for DOM stability
       await new Promise((r) =>
         setTimeout(r, extension.POST_BATCH_RETRY_DELAY_MS)
       );
@@ -524,13 +524,13 @@
       );
     } else {
       R_WARN(
-        `⚠️ Could only select ${currentSelectedByDOM} out of ${extension.SEATS_TO_SELECT_NUM} desired seats.`
+        ` Could only select ${currentSelectedByDOM} out of ${extension.SEATS_TO_SELECT_NUM} desired seats.`
       );
     }
     extension.seatSelectionInProgress = false;
   }
 
-  // ⚡ OPTIMIZED: Replace delay with element detection
+  //  OPTIMIZED: Replace delay with element detection
   async function waitForSeatMapAndSelect() {
     R_LOG("Waiting for seat map to load...");
     if (extension.seatMapObserver) extension.seatMapObserver.disconnect();
@@ -565,7 +565,7 @@
     }
   }
 
-  // ⚡ OPTIMIZED: Replace delay-based retries with element detection
+  //  OPTIMIZED: Replace delay-based retries with element detection
   async function selectBestBogie() {
     try {
       // Wait for dropdown to be available and populated
@@ -626,7 +626,7 @@
 
       if (bestOption) {
         if (dropdown.value !== bestOption.value) {
-          R_LOG(`✅ Selecting best bogie: ${bestOption.textContent}`);
+          R_LOG(` Selecting best bogie: ${bestOption.textContent}`);
           dropdown.value = bestOption.value;
           dropdown.dispatchEvent(new Event("change", { bubbles: true }));
         } else {
@@ -634,7 +634,7 @@
         }
         extension.seatSelectionInProgress = false;
 
-        // ⚡ OPTIMIZED: Directly proceed to wait for seat map
+        //  OPTIMIZED: Directly proceed to wait for seat map
         waitForSeatMapAndSelect();
       } else {
         R_WARN("No valid bogie options with seats found.");
@@ -674,7 +674,7 @@
                     ?.nextElementSibling?.querySelector(".book-now-btn");
                   if (bookBtn && !bookBtn.disabled) {
                     R_LOG(
-                      `🚀 BOOK NOW button found for ${config.trainName} - ${config.seatClass}! Clicking...`
+                      ` BOOK NOW button found for ${config.trainName} - ${config.seatClass}! Clicking...`
                     );
 
                     // Set current configuration
@@ -689,7 +689,7 @@
                     // Disconnect observer during selection process
                     extension.mainObserver.disconnect();
 
-                    // ⚡ OPTIMIZED: Directly proceed to bogie selection without delay
+                    //  OPTIMIZED: Directly proceed to bogie selection without delay
                     selectBestBogie();
                     return;
                   }
