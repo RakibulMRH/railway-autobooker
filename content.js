@@ -13,13 +13,10 @@
 
     // Constants
     MAX_SYSTEM_SELECTABLE_SEATS: 4, // System limit for a single booking transaction
-    CLICK_BATCH_DELAY_MS: 50, // Tiny delay between initiating clicks in a batch
-    POST_BATCH_RETRY_DELAY_MS: 200, // Delay before attempting next batch if needed
-    DELAY_AFTER_BOOK_NOW_CLICK_MS: 1000,
-    BOGIE_SELECTION_MAX_ATTEMPTS: 20, // Maximum number of attempts to find bogie dropdown
-    BOGIE_SELECTION_RETRY_DELAY_MS: 300, // Wait time between attempts
-    SEAT_CONFIRMATION_TIMEOUT_MS: 3500, // Increased slightly for batch processing
-    SEAT_MAP_LOAD_TIMEOUT_MS: 10000,
+    CLICK_BATCH_DELAY_MS: 10, // ⚡ REDUCED from 50ms - Tiny delay between initiating clicks in a batch
+    POST_BATCH_RETRY_DELAY_MS: 50, // ⚡ REDUCED from 200ms - Minimum delay for DOM updates
+    SEAT_CONFIRMATION_TIMEOUT_MS: 2000, // ⚡ REDUCED from 3500ms - Maximum time to wait for seat confirmation
+    SEAT_MAP_LOAD_TIMEOUT_MS: 5000, // ⚡ REDUCED from 10000ms - Maximum wait for seat map to load
 
     // State
     mainObserver: null,
@@ -37,6 +34,30 @@
   }
   function R_ERR(message) {
     console.error(`[RailAutoBook] ${message}`);
+  }
+
+  // Check if element exists and is ready
+  function elementReady(selector) {
+    return new Promise((resolve) => {
+      const el = document.querySelector(selector);
+      if (el) {
+        resolve(el);
+        return;
+      }
+
+      const observer = new MutationObserver(() => {
+        const el = document.querySelector(selector);
+        if (el) {
+          observer.disconnect();
+          resolve(el);
+        }
+      });
+
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+      });
+    });
   }
 
   // Load configurations from storage
@@ -166,11 +187,8 @@
                   if (extension.mainObserver)
                     extension.mainObserver.disconnect();
 
-                  // Start bogie selection with increased delay
-                  setTimeout(
-                    selectBestBogie,
-                    extension.DELAY_AFTER_BOOK_NOW_CLICK_MS
-                  );
+                  // ⚡ OPTIMIZED: Directly proceed to bogie selection without delay
+                  selectBestBogie();
                   return;
                 }
               }
@@ -432,8 +450,8 @@
       for (const seatObj of seatsForThisBatch) {
         extension.attemptedSeatTitlesInThisRun.add(seatObj.title); // Mark as attempted for this entire run
         clickPromises.push(clickSeatAndWait(seatObj.element));
+        // ⚡ OPTIMIZED: Minimal delay between clicks in batch for DOM stability
         if (seatsForThisBatch.length > 1) {
-          // Only add delay if clicking multiple
           await new Promise((r) =>
             setTimeout(r, extension.CLICK_BATCH_DELAY_MS)
           );
@@ -494,9 +512,10 @@
         break;
       }
 
+      // ⚡ OPTIMIZED: Minimal delay between batches for DOM stability
       await new Promise((r) =>
         setTimeout(r, extension.POST_BATCH_RETRY_DELAY_MS)
-      ); // Pause before next attempt
+      );
     }
 
     if (currentSelectedByDOM >= extension.SEATS_TO_SELECT_NUM) {
@@ -511,115 +530,117 @@
     extension.seatSelectionInProgress = false;
   }
 
-  function waitForSeatMapAndSelect() {
+  // ⚡ OPTIMIZED: Replace delay with element detection
+  async function waitForSeatMapAndSelect() {
     R_LOG("Waiting for seat map to load...");
     if (extension.seatMapObserver) extension.seatMapObserver.disconnect();
 
+    // Check if seat map is already available
     if (getAvailableSeatElements().length > 0) {
       R_LOG("Seat map already available. Proceeding.");
       selectSeats();
       return;
     }
 
-    const seatMapContainer =
-      document.querySelector(".seat-plan-main") || document.body;
-    let seatMapLoadTimeoutId = setTimeout(() => {
+    try {
+      // Wait for any seat to appear
+      await Promise.race([
+        elementReady(".seat-wrapper button.btn-seat"),
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error("Timeout")),
+            extension.SEAT_MAP_LOAD_TIMEOUT_MS
+          )
+        ),
+      ]);
+
+      // Once seats are found, proceed
+      R_LOG("Seat map detected!");
+      selectSeats();
+    } catch (err) {
       R_WARN(
         `Timeout: Seat map did not load within ${extension.SEAT_MAP_LOAD_TIMEOUT_MS}ms.`
       );
-      if (extension.seatMapObserver) extension.seatMapObserver.disconnect();
       extension.seatSelectionInProgress = false;
-    }, extension.SEAT_MAP_LOAD_TIMEOUT_MS);
-
-    extension.seatMapObserver = new MutationObserver(
-      (mutationsList, observer) => {
-        if (document.querySelector(".seat-wrapper button.btn-seat")) {
-          R_LOG("Seat map detected!");
-          clearTimeout(seatMapLoadTimeoutId);
-          observer.disconnect();
-          extension.seatMapObserver = null;
-          setTimeout(selectSeats, 150); // Brief pause for full render
-        }
-      }
-    );
-    extension.seatMapObserver.observe(seatMapContainer, {
-      childList: true,
-      subtree: true,
-    });
+    }
   }
 
-  function selectBestBogie(
-    attemptsRemaining = extension.BOGIE_SELECTION_MAX_ATTEMPTS
-  ) {
-    const dropdown = document.querySelector("#select-bogie");
+  // ⚡ OPTIMIZED: Replace delay-based retries with element detection
+  async function selectBestBogie() {
+    try {
+      // Wait for dropdown to be available and populated
+      const dropdown = await Promise.race([
+        new Promise((resolve) => {
+          // First check if dropdown already exists
+          const existing = document.querySelector("#select-bogie");
+          if (
+            existing &&
+            existing.options.length > 1 &&
+            !existing.options[0].textContent.includes("Loading") &&
+            !existing.options[0].disabled &&
+            existing.options[0].value !== ""
+          ) {
+            resolve(existing);
+            return;
+          }
 
-    if (!dropdown) {
-      R_WARN(
-        `Bogie dropdown not found yet. Attempts remaining: ${attemptsRemaining}`
-      );
-      if (attemptsRemaining <= 0) {
-        R_ERR(
-          "Failed to find bogie dropdown after maximum attempts. Giving up."
+          // Otherwise wait for it
+          const observer = new MutationObserver(() => {
+            const dropdown = document.querySelector("#select-bogie");
+            if (
+              dropdown &&
+              dropdown.options.length > 1 &&
+              !dropdown.options[0].textContent.includes("Loading") &&
+              !dropdown.options[0].disabled &&
+              dropdown.options[0].value !== ""
+            ) {
+              observer.disconnect();
+              resolve(dropdown);
+            }
+          });
+
+          observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+          });
+        }),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("Dropdown not ready")), 5000)
+        ),
+      ]);
+
+      // Find the best bogie (with most seats)
+      let maxSeats = -1,
+        bestOption = null;
+      for (const option of dropdown.options) {
+        if (option.disabled || option.value === "") continue;
+        const seats = parseInt(
+          option.textContent.match(/(\d+)\s*Seat/)?.[1] || "0",
+          10
         );
-        return;
+        if (seats > maxSeats) {
+          maxSeats = seats;
+          bestOption = option;
+        }
       }
 
-      setTimeout(
-        () => selectBestBogie(attemptsRemaining - 1),
-        extension.BOGIE_SELECTION_RETRY_DELAY_MS
-      );
-      return;
-    }
+      if (bestOption) {
+        if (dropdown.value !== bestOption.value) {
+          R_LOG(`✅ Selecting best bogie: ${bestOption.textContent}`);
+          dropdown.value = bestOption.value;
+          dropdown.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          R_LOG(`Best bogie ${bestOption.textContent} already selected.`);
+        }
+        extension.seatSelectionInProgress = false;
 
-    if (
-      dropdown.options.length <= 1 ||
-      dropdown.options[0].textContent.includes("Loading") ||
-      dropdown.options[0].disabled ||
-      dropdown.options[0].value === ""
-    ) {
-      R_LOG("Bogie options loading/unavailable...");
-      if (attemptsRemaining <= 0) {
-        R_ERR(
-          "Bogie options failed to load after maximum attempts. Giving up."
-        );
-        return;
-      }
-
-      setTimeout(
-        () => selectBestBogie(attemptsRemaining - 1),
-        extension.BOGIE_SELECTION_RETRY_DELAY_MS
-      );
-      return;
-    }
-
-    // Find the best bogie (with most seats)
-    let maxSeats = -1,
-      bestOption = null;
-    for (const option of dropdown.options) {
-      if (option.disabled || option.value === "") continue;
-      const seats = parseInt(
-        option.textContent.match(/(\d+)\s*Seat/)?.[1] || "0",
-        10
-      );
-      if (seats > maxSeats) {
-        maxSeats = seats;
-        bestOption = option;
-      }
-    }
-
-    if (bestOption) {
-      if (dropdown.value !== bestOption.value) {
-        R_LOG(`✅ Selecting best bogie: ${bestOption.textContent}`);
-        dropdown.value = bestOption.value;
-        dropdown.dispatchEvent(new Event("change", { bubbles: true }));
+        // ⚡ OPTIMIZED: Directly proceed to wait for seat map
+        waitForSeatMapAndSelect();
       } else {
-        R_LOG(`Best bogie ${bestOption.textContent} already selected.`);
+        R_WARN("No valid bogie options with seats found.");
       }
-      extension.seatSelectionInProgress = false;
-      // Wait a bit for the seat map to update after selecting the bogie
-      setTimeout(waitForSeatMapAndSelect, 300);
-    } else {
-      R_WARN("No valid bogie options with seats found.");
+    } catch (err) {
+      R_ERR(`Failed to select bogie: ${err.message}`);
     }
   }
 
@@ -668,11 +689,8 @@
                     // Disconnect observer during selection process
                     extension.mainObserver.disconnect();
 
-                    // Start bogie selection
-                    setTimeout(
-                      selectBestBogie,
-                      extension.DELAY_AFTER_BOOK_NOW_CLICK_MS
-                    );
+                    // ⚡ OPTIMIZED: Directly proceed to bogie selection without delay
+                    selectBestBogie();
                     return;
                   }
                 }
