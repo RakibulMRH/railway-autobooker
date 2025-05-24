@@ -17,12 +17,15 @@
     POST_BATCH_RETRY_DELAY_MS: 50, //  REDUCED from 200ms - Minimum delay for DOM updates
     SEAT_CONFIRMATION_TIMEOUT_MS: 2000, //  REDUCED from 3500ms - Maximum time to wait for seat confirmation
     SEAT_MAP_LOAD_TIMEOUT_MS: 5000, //  REDUCED from 10000ms - Maximum wait for seat map to load
+    EARLY_BOOKING_RETRY_DELAY_MS: 1000, // Delay before retrying book now after early booking popup
 
     // State
     mainObserver: null,
     seatSelectionInProgress: false,
     seatMapObserver: null,
     attemptedSeatTitlesInThisRun: new Set(), // Tracks seats clicked in the current selectSeats() invocation
+    earlyBookingRetryCount: 0, // Track early booking popup retries
+    MAX_EARLY_BOOKING_RETRIES: 10, // Maximum number of retries for early booking popup
   };
 
   // --- Utility Functions ---
@@ -60,6 +63,240 @@
     });
   }
 
+  // Handle early booking popup - optimized for reliability
+  async function handleEarlyBookingPopup(trainConfig) {
+    if (!extension.enabled) {
+      R_LOG("Extension disabled - aborting popup handling");
+      return false;
+    }
+
+    // Always log attempt for debugging
+    R_LOG(
+      `Checking for early booking popup (Attempt ${
+        extension.earlyBookingRetryCount + 1
+      })`
+    );
+
+    // Double check if popup exists with multiple selectors to be sure
+    const popup = document.querySelector(
+      ".swal2-popup.swal2-modal.swal2-icon-error.swal2-show"
+    );
+    if (!popup) {
+      R_LOG("No popup detected.");
+      return false;
+    }
+
+    // Find the confirm button in multiple ways to ensure we get it
+    let confirmButton = document.querySelector("button.swal2-confirm");
+    if (!confirmButton) {
+      confirmButton = Array.from(document.querySelectorAll("button")).find(
+        (btn) =>
+          btn.textContent.includes("OK") || btn.textContent.includes("OKAY")
+      );
+    }
+
+    if (!confirmButton) {
+      R_WARN(
+        "Popup detected but no confirm button found using multiple methods."
+      );
+      // Try to find ANY button in the popup as a fallback
+      confirmButton = popup.querySelector("button");
+      if (!confirmButton) {
+        R_ERR("No button found in popup. Cannot proceed.");
+        return false;
+      }
+    }
+
+    const message =
+      popup.querySelector(".swal2-html-container")?.textContent || "";
+    R_LOG(`Popup message: "${message.trim()}"`);
+
+    if (
+      message.includes("please try later") ||
+      message.includes("will be available from")
+    ) {
+      R_LOG(`✓ Early booking popup confirmed: "${message.trim()}"`);
+
+      // Click the OKAY button using multiple methods
+      R_LOG(
+        `Clicking OKAY button on early booking popup (Attempt ${++extension.earlyBookingRetryCount})`
+      );
+
+      // Method 1: Standard click
+      confirmButton.click();
+
+      // Wait a tiny bit
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Check if popup still exists
+      const popupStillExists = document.querySelector(
+        ".swal2-popup.swal2-modal.swal2-icon-error.swal2-show"
+      );
+      if (popupStillExists) {
+        R_WARN(
+          "Popup still exists after standard click. Trying advanced methods."
+        );
+
+        // Method 2: Dispatch mouse event
+        confirmButton.dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            view: window,
+          })
+        );
+
+        await new Promise((r) => setTimeout(r, 20));
+
+        // Method 3: Direct JavaScript execution
+        if (
+          document.querySelector(
+            ".swal2-popup.swal2-modal.swal2-icon-error.swal2-show"
+          )
+        ) {
+          try {
+            R_WARN("Popup persists. Trying direct script execution.");
+            // Sometimes the button is connected to Swal's internal close function
+            const closeButton = document.querySelector("button.swal2-confirm");
+            if (closeButton) {
+              // Try to trigger any attached event handlers
+              for (const eventType of ["mousedown", "mouseup", "click"]) {
+                closeButton.dispatchEvent(
+                  new Event(eventType, { bubbles: true })
+                );
+              }
+            }
+          } catch (e) {
+            R_ERR(`Error during script execution: ${e.message}`);
+          }
+        }
+      }
+
+      // Immediately try to find book button again
+      if (trainConfig) {
+        R_LOG(
+          `Retrying book now for ${trainConfig.trainName} - ${trainConfig.seatClass}`
+        );
+        retryBookNowAfterEarlyPopup(trainConfig);
+      }
+      return true;
+    }
+
+    R_LOG("Popup exists but doesn't match early booking message pattern.");
+    return false;
+  }
+
+  // Retry book now after early popup is dismissed - with aggressive retry
+  async function retryBookNowAfterEarlyPopup(config) {
+    // Immediate check if popup still exists - might need to click it again
+    const popupStillExists = document.querySelector(
+      ".swal2-popup.swal2-modal.swal2-icon-error.swal2-show"
+    );
+
+    if (popupStillExists) {
+      R_WARN("Popup still exists after handling - retrying immediately");
+
+      // Try again with a direct approach
+      const okayButton = popupStillExists.querySelector("button.swal2-confirm");
+      if (okayButton) {
+        R_LOG("Found OKAY button again, clicking directly");
+        okayButton.click();
+
+        // Give a tiny moment for DOM updates - absolute minimum
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      // Check yet again
+      if (
+        document.querySelector(
+          ".swal2-popup.swal2-modal.swal2-icon-error.swal2-show"
+        )
+      ) {
+        R_LOG("Popup persists, trying formal handler");
+        await handleEarlyBookingPopup(config);
+        return;
+      }
+    }
+
+    R_LOG("Popup cleared, finding BOOK NOW button");
+
+    // Find the BOOK NOW button again, with detailed logging
+    const trainHeaders = document.querySelectorAll("h2");
+    R_LOG(`Found ${trainHeaders.length} train headers on page`);
+
+    for (const h2 of trainHeaders) {
+      if (h2.textContent.includes(config.trainName)) {
+        R_LOG(`Found matching train: ${h2.textContent}`);
+        const trainCard = h2.closest(".trip-name")?.parentElement;
+
+        if (trainCard) {
+          const seatBlocks = trainCard.querySelectorAll(".seat-class-and-fare");
+          R_LOG(`Found ${seatBlocks.length} seat blocks for this train`);
+
+          for (const seat of seatBlocks) {
+            const seatClassName = seat
+              .querySelector(".seat-class-name")
+              ?.textContent.trim();
+
+            if (seatClassName === config.seatClass) {
+              R_LOG(`Found matching seat class: ${seatClassName}`);
+
+              const bookBtn = seat
+                .closest(".seat-class-and-fare")
+                ?.nextElementSibling?.querySelector(".book-now-btn");
+
+              if (bookBtn) {
+                R_LOG(`Found BOOK NOW button, disabled: ${bookBtn.disabled}`);
+
+                if (!bookBtn.disabled) {
+                  R_LOG(
+                    `Retrying BOOK NOW button for ${config.trainName} - ${config.seatClass}!`
+                  );
+                  bookBtn.click();
+
+                  // Check immediately for popup again
+                  const popupReappeared = document.querySelector(
+                    ".swal2-popup.swal2-modal.swal2-icon-error.swal2-show"
+                  );
+
+                  if (popupReappeared) {
+                    R_LOG(
+                      "Popup appeared again immediately after clicking BOOK NOW"
+                    );
+                    await handleEarlyBookingPopup(config);
+                  } else {
+                    R_LOG(
+                      "No popup after BOOK NOW, proceeding to bogie selection"
+                    );
+                    selectBestBogie();
+                  }
+                  return;
+                }
+              } else {
+                R_WARN("Could not find BOOK NOW button for matched class");
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // If we get here, check for popup again to be sure
+    const popupReappeared = document.querySelector(
+      ".swal2-popup.swal2-modal.swal2-icon-error.swal2-show"
+    );
+
+    if (popupReappeared) {
+      R_LOG("Popup reappeared after searching for BOOK NOW button");
+      await handleEarlyBookingPopup(config);
+      return;
+    }
+
+    // Restart observing to catch when button becomes available
+    R_LOG("Book now button not found after popup. Continuing observation.");
+    startObserving();
+  }
+
   // Load configurations from storage
   function loadConfigurations() {
     chrome.storage.sync.get(
@@ -74,6 +311,9 @@
           R_LOG(
             `Extension enabled with ${extension.configurations.length} configurations loaded`
           );
+
+          // Start the heartbeat
+          setupHeartbeat();
 
           // If scheduled time exists, start the timer
           if (extension.scheduledTime) {
@@ -92,8 +332,17 @@
           }
         } else {
           R_LOG("Extension is disabled in settings");
+
+          // Important: Stop ALL active processes
           stopObserving();
           clearScheduledBooking();
+          clearHeartbeat();
+
+          // Clear any pending async operations
+          if (extension.scheduledTimeoutId) {
+            clearTimeout(extension.scheduledTimeoutId);
+            extension.scheduledTimeoutId = null;
+          }
         }
       }
     );
@@ -145,10 +394,11 @@
   }
 
   // Immediately check for trains when enabled without schedule
-  function immediatelyCheckForTrains() {
+  async function immediatelyCheckForTrains() {
     if (!extension.enabled) return;
 
     R_LOG("Immediately checking for matching trains...");
+    extension.earlyBookingRetryCount = 0; // Reset retry counter
 
     // Check for trains on the current page
     const trainHeaders = document.querySelectorAll("h2");
@@ -187,9 +437,17 @@
                   if (extension.mainObserver)
                     extension.mainObserver.disconnect();
 
-                  //  OPTIMIZED: Directly proceed to bogie selection without delay
-                  selectBestBogie();
+                  // Wait a moment to see if early booking popup appears
+                  await new Promise((r) => setTimeout(r, 1000));
+                  const popupHandled = await handleEarlyBookingPopup(config);
+
+                  if (!popupHandled) {
+                    // No popup appeared, proceed with regular flow
+                    selectBestBogie();
+                  }
                   return;
+                } else {
+                  window.location.reload();
                 }
               }
             }
@@ -367,6 +625,10 @@
   }
 
   async function selectSeats() {
+    if (!extension.enabled) {
+      R_LOG("Extension disabled - aborting seat selection");
+      return;
+    }
     if (extension.seatSelectionInProgress) {
       R_LOG("Seat selection already in progress.");
       return;
@@ -567,131 +829,212 @@
 
   //  OPTIMIZED: Replace delay-based retries with element detection
   async function selectBestBogie() {
-    try {
-      // Wait for dropdown to be available and populated
-      const dropdown = await Promise.race([
-        new Promise((resolve) => {
-          // First check if dropdown already exists
-          const existing = document.querySelector("#select-bogie");
-          if (
-            existing &&
-            existing.options.length > 1 &&
-            !existing.options[0].textContent.includes("Loading") &&
-            !existing.options[0].disabled &&
-            existing.options[0].value !== ""
-          ) {
-            resolve(existing);
+    if (!extension.enabled) {
+      R_LOG("Extension disabled - aborting bogie selection");
+      return;
+    }
+    let attempts = 0;
+    const maxAttempts = 5;
+
+    while (attempts < maxAttempts) {
+      attempts++;
+      try {
+        R_LOG(`Attempt ${attempts}/${maxAttempts} to select best bogie`);
+
+        // Wait for dropdown to be available and populated
+        const dropdown = await Promise.race([
+          new Promise((resolve) => {
+            // First check if dropdown already exists
+            const existing = document.querySelector("#select-bogie");
+            if (
+              existing &&
+              existing.options.length > 1 &&
+              !existing.options[0].textContent.includes("Loading") &&
+              !existing.options[0].disabled &&
+              existing.options[0].value !== ""
+            ) {
+              resolve(existing);
+              return;
+            }
+
+            // Otherwise wait for it
+            const observer = new MutationObserver(() => {
+              const dropdown = document.querySelector("#select-bogie");
+              if (
+                dropdown &&
+                dropdown.options.length > 1 &&
+                !dropdown.options[0].textContent.includes("Loading") &&
+                !dropdown.options[0].disabled &&
+                dropdown.options[0].value !== ""
+              ) {
+                observer.disconnect();
+                resolve(dropdown);
+              }
+            });
+
+            observer.observe(document.body, {
+              childList: true,
+              subtree: true,
+            });
+          }),
+          new Promise((_, reject) =>
+            setTimeout(() => reject(new Error("Dropdown not ready")), 5000)
+          ),
+        ]);
+
+        // Find the best bogie (with most seats)
+        let maxSeats = -1,
+          bestOption = null;
+        for (const option of dropdown.options) {
+          if (option.disabled || option.value === "") continue;
+          const seats = parseInt(
+            option.textContent.match(/(\d+)\s*Seat/)?.[1] || "0",
+            10
+          );
+          if (seats > maxSeats) {
+            maxSeats = seats;
+            bestOption = option;
+          }
+        }
+
+        if (bestOption) {
+          if (dropdown.value !== bestOption.value) {
+            R_LOG(` Selecting best bogie: ${bestOption.textContent}`);
+            dropdown.value = bestOption.value;
+            dropdown.dispatchEvent(new Event("change", { bubbles: true }));
+          } else {
+            R_LOG(`Best bogie ${bestOption.textContent} already selected.`);
+          }
+          extension.seatSelectionInProgress = false;
+
+          //  OPTIMIZED: Directly proceed to wait for seat map
+          waitForSeatMapAndSelect();
+          return; // Success, exit the function
+        } else {
+          throw new Error("No valid bogie options with seats found");
+        }
+      } catch (err) {
+        R_ERR(
+          `Failed to select bogie (attempt ${attempts}/${maxAttempts}): ${err.message}`
+        );
+
+        // Check if early booking popup appeared during bogie selection
+        const popupExists = document.querySelector(
+          ".swal2-popup.swal2-modal.swal2-icon-error.swal2-show"
+        );
+
+        if (popupExists && extension.currentConfig) {
+          R_LOG("Found early booking popup during bogie selection!");
+          await handleEarlyBookingPopup(extension.currentConfig);
+          // After handling popup, restart bogie selection
+          continue;
+        }
+
+        // Wait a bit before trying again, increasing time with each attempt
+        // const retryDelay = 500 * attempts;
+        const retryDelay = 0;
+        R_LOG(`Waiting ${retryDelay}ms before retry...`);
+        await new Promise((resolve) => setTimeout(resolve, retryDelay));
+
+        // Check if we're still on the right page
+        if (!document.querySelector("#select-bogie")) {
+          R_WARN("Bogie selection dropdown no longer available.");
+
+          // Check if we're back at the train search page
+          const bookButtons = document.querySelectorAll(".book-now-btn");
+          if (bookButtons.length > 0 && extension.currentConfig) {
+            R_LOG("Back at train search page. Trying to find our train again.");
+            // Start watching the page again
+            startObserving();
             return;
           }
-
-          // Otherwise wait for it
-          const observer = new MutationObserver(() => {
-            const dropdown = document.querySelector("#select-bogie");
-            if (
-              dropdown &&
-              dropdown.options.length > 1 &&
-              !dropdown.options[0].textContent.includes("Loading") &&
-              !dropdown.options[0].disabled &&
-              dropdown.options[0].value !== ""
-            ) {
-              observer.disconnect();
-              resolve(dropdown);
-            }
-          });
-
-          observer.observe(document.body, {
-            childList: true,
-            subtree: true,
-          });
-        }),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("Dropdown not ready")), 5000)
-        ),
-      ]);
-
-      // Find the best bogie (with most seats)
-      let maxSeats = -1,
-        bestOption = null;
-      for (const option of dropdown.options) {
-        if (option.disabled || option.value === "") continue;
-        const seats = parseInt(
-          option.textContent.match(/(\d+)\s*Seat/)?.[1] || "0",
-          10
-        );
-        if (seats > maxSeats) {
-          maxSeats = seats;
-          bestOption = option;
         }
       }
-
-      if (bestOption) {
-        if (dropdown.value !== bestOption.value) {
-          R_LOG(` Selecting best bogie: ${bestOption.textContent}`);
-          dropdown.value = bestOption.value;
-          dropdown.dispatchEvent(new Event("change", { bubbles: true }));
-        } else {
-          R_LOG(`Best bogie ${bestOption.textContent} already selected.`);
-        }
-        extension.seatSelectionInProgress = false;
-
-        //  OPTIMIZED: Directly proceed to wait for seat map
-        waitForSeatMapAndSelect();
-      } else {
-        R_WARN("No valid bogie options with seats found.");
-      }
-    } catch (err) {
-      R_ERR(`Failed to select bogie: ${err.message}`);
     }
+
+    // If we've exhausted all attempts
+    R_WARN(
+      `Failed to select bogie after ${maxAttempts} attempts. Resuming observation.`
+    );
+    extension.seatSelectionInProgress = false;
+
+    // Resume watching for changes
+    startObserving();
   }
 
   function startObserving() {
+    if (!extension.enabled) {
+      R_LOG("Cannot start observation - extension is disabled");
+      return;
+    }
+
+    // Stop any existing observation
     if (extension.mainObserver) {
       extension.mainObserver.disconnect();
     }
 
-    extension.mainObserver = new MutationObserver(() => {
-      if (!extension.enabled) return;
+    // Start heartbeat if not already running
+    setupHeartbeat();
 
-      // Look for BOOK NOW buttons
+    extension.mainObserver = new MutationObserver(async (mutations) => {
+      if (!extension.enabled) {
+        // Double-check that extension is still enabled
+        extension.mainObserver.disconnect();
+        return;
+      }
+
+      // Check if there are relevant DOM changes for our train configurations
       const trainHeaders = document.querySelectorAll("h2");
+      if (trainHeaders.length > 0 && extension.configurations.length > 0) {
+        // Check if we have matching trains
+        for (const config of extension.configurations) {
+          for (const h2 of trainHeaders) {
+            if (h2.textContent.includes(config.trainName)) {
+              const trainCard = h2.closest(".trip-name")?.parentElement;
+              if (trainCard) {
+                const seatBlocks = trainCard.querySelectorAll(
+                  ".seat-class-and-fare"
+                );
+                for (const seat of seatBlocks) {
+                  if (
+                    seat
+                      .querySelector(".seat-class-name")
+                      ?.textContent.trim() === config.seatClass
+                  ) {
+                    const bookBtn = seat
+                      .closest(".seat-class-and-fare")
+                      ?.nextElementSibling?.querySelector(".book-now-btn");
+                    if (bookBtn && !bookBtn.disabled) {
+                      R_LOG(
+                        `MutationObserver: BOOK NOW button found for ${config.trainName} - ${config.seatClass}! Clicking...`
+                      );
 
-      // Check each configuration
-      for (const config of extension.configurations) {
-        for (const h2 of trainHeaders) {
-          if (h2.textContent.includes(config.trainName)) {
-            const trainCard = h2.closest(".trip-name")?.parentElement;
-            if (trainCard) {
-              const seatBlocks = trainCard.querySelectorAll(
-                ".seat-class-and-fare"
-              );
-              for (const seat of seatBlocks) {
-                if (
-                  seat.querySelector(".seat-class-name")?.textContent.trim() ===
-                  config.seatClass
-                ) {
-                  const bookBtn = seat
-                    .closest(".seat-class-and-fare")
-                    ?.nextElementSibling?.querySelector(".book-now-btn");
-                  if (bookBtn && !bookBtn.disabled) {
-                    R_LOG(
-                      ` BOOK NOW button found for ${config.trainName} - ${config.seatClass}! Clicking...`
-                    );
+                      // Set current configuration before clicking
+                      extension.currentConfig = config;
+                      extension.SEATS_TO_SELECT_NUM = config.seatCount;
+                      extension.AVOID_EDGE_SEATS_COUNT =
+                        config.avoidEdgeSeats || 8;
 
-                    // Set current configuration
-                    extension.currentConfig = config;
-                    extension.SEATS_TO_SELECT_NUM = config.seatCount;
-                    extension.AVOID_EDGE_SEATS_COUNT =
-                      config.avoidEdgeSeats || 8;
+                      // Temporarily disconnect observer during booking process
+                      extension.mainObserver.disconnect();
 
-                    // Click the BOOK NOW button
-                    bookBtn.click();
+                      // Click the button
+                      bookBtn.click();
 
-                    // Disconnect observer during selection process
-                    extension.mainObserver.disconnect();
+                      // Wait a moment to see if early booking popup appears
+                      await new Promise((r) => setTimeout(r, 1000));
+                      const popupHandled = await handleEarlyBookingPopup(
+                        config
+                      );
 
-                    //  OPTIMIZED: Directly proceed to bogie selection without delay
-                    selectBestBogie();
-                    return;
+                      if (!popupHandled) {
+                        // No popup appeared, proceed with regular flow
+                        selectBestBogie();
+                      }
+                      return;
+                    } else {
+                      window.location.reload();
+                    }
                   }
                 }
               }
@@ -700,17 +1043,13 @@
         }
       }
 
-      // Check if we're on seat selection page after BOOK NOW was clicked
-      if (
-        document.querySelector("#select-bogie") &&
-        !extension.seatSelectionInProgress &&
-        !extension.seatMapObserver &&
-        extension.currentConfig
-      ) {
+      // Check if we're already on the seat selection page and need to continue
+      if (document.querySelector("#select-bogie") && extension.currentConfig) {
         R_LOG(
-          "Bogie dropdown found, BOOK NOW likely processed. Attempting bogie/seat selection."
+          "MutationObserver: Found we're on seat selection page. Starting bogie selection."
         );
-        if (extension.mainObserver) extension.mainObserver.disconnect();
+        // Temporarily disconnect observer during booking process
+        extension.mainObserver.disconnect();
         selectBestBogie();
       }
     });
@@ -722,16 +1061,64 @@
     R_LOG("Observer started - Watching for configured trains.");
   }
 
+  // Set up heartbeat for regular checks
+  let heartbeatInterval = null;
+
+  function setupHeartbeat() {
+    // Clear any existing heartbeat first
+    clearHeartbeat();
+
+    // Set up new heartbeat
+    heartbeatInterval = setInterval(() => {
+      if (!extension.enabled) {
+        clearHeartbeat();
+        return;
+      }
+
+      // Check for any popups that might have been missed
+      const popupExists = document.querySelector(
+        ".swal2-popup.swal2-modal.swal2-icon-error.swal2-show"
+      );
+      if (popupExists && extension.currentConfig) {
+        R_WARN("Found unhandled popup during heartbeat check!");
+        handleEarlyBookingPopup(extension.currentConfig);
+      }
+    }, 5000); // Check every 5 seconds
+
+    R_LOG("Heartbeat monitoring started");
+  }
+
+  function clearHeartbeat() {
+    if (heartbeatInterval) {
+      clearInterval(heartbeatInterval);
+      heartbeatInterval = null;
+      R_LOG("Heartbeat monitoring stopped");
+    }
+  }
+
+  // Enhance stopObserving function to fully clean up all observers and timers
   function stopObserving() {
     if (extension.mainObserver) {
       extension.mainObserver.disconnect();
       extension.mainObserver = null;
-      R_LOG("Observer stopped.");
+      R_LOG("Main observer stopped.");
     }
+
     if (extension.seatMapObserver) {
       extension.seatMapObserver.disconnect();
       extension.seatMapObserver = null;
+      R_LOG("Seat map observer stopped.");
     }
+
+    clearHeartbeat();
+
+    // Reset state variables to prevent ongoing actions
+    extension.seatSelectionInProgress = false;
+    extension.earlyBookingRetryCount = 0;
+    extension.attemptedSeatTitlesInThisRun.clear();
+    extension.currentConfig = null;
+
+    R_LOG("Extension fully stopped and reset.");
   }
 
   // Listen for configuration changes
