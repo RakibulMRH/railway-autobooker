@@ -1,0 +1,349 @@
+// ==UserScript==
+// @name         Instant Auto Book + Best Bogie + Aggressive Smart Seat Selector - Bhrammaputra SNIGDHA
+// @namespace    http://tampermonkey.net/
+// @version      1.4
+// @description  Auto-click "BOOK NOW", select best bogie, and aggressively auto-select preferred seats for SNIGDHA in BHRAMMAPUTRA EXPRESS (744).
+// @author       You & AI
+// @match        *://eticket.railway.gov.bd/*
+// @grant        none
+// ==/UserScript==
+
+(function () {
+    'use strict';
+
+    // --- Configuration ---
+    const TARGET_TRAIN = 'BHRAMMAPUTRA EXPRESS (744)';
+    const TARGET_SEAT_CLASS = 'SNIGDHA';
+    const SEATS_TO_SELECT_NUM = 3; // How many seats you want to book
+    const MAX_SYSTEM_SELECTABLE_SEATS = 4; // System limit for a single booking transaction
+    const AVOID_EDGE_SEATS_COUNT = 8;
+    const CLICK_BATCH_DELAY_MS = 50; // Tiny delay between initiating clicks in a batch
+    const POST_BATCH_RETRY_DELAY_MS = 200; // Delay before attempting next batch if needed
+
+    const DELAY_AFTER_BOOK_NOW_CLICK_MS = 1000;
+    const SEAT_CONFIRMATION_TIMEOUT_MS = 3500; // Increased slightly for batch processing
+    const SEAT_MAP_LOAD_TIMEOUT_MS = 10000;
+
+    let mainObserver = null;
+    let seatSelectionInProgress = false;
+    let seatMapObserver = null;
+    let attemptedSeatTitlesInThisRun = new Set(); // Tracks seats clicked in the current selectSeats() invocation
+
+    // --- Utility Functions ---
+    function R_LOG(message) { console.log(`[RailAutoBook] ${message}`); }
+    function R_WARN(message) { console.warn(`[RailAutoBook] ${message}`); }
+    function R_ERR(message) { console.error(`[RailAutoBook] ${message}`); }
+
+    function getSeatNumber(seatTitle) {
+        if (!seatTitle) return null;
+        const match = seatTitle.match(/(\d+)$/);
+        return match ? parseInt(match[1], 10) : null;
+    }
+
+    function getAvailableSeatElements() {
+        // Available, not selected by us, not booked by others, not pending, not disabled
+        return Array.from(document.querySelectorAll('.seat-wrapper button.btn-seat.seat-available:not(.seat-selected):not(.seat-booked):not(.request_pending)'))
+            .filter(btn => !btn.disabled);
+    }
+
+    async function clickSeatAndWait(seatElement) {
+        if (!seatElement || seatElement.disabled) {
+            R_WARN(`Seat ${seatElement ? seatElement.title : 'unknown'} is not clickable or undefined.`);
+            return { title: seatElement ? seatElement.title : 'unknown', success: false, reason: 'not_clickable' };
+        }
+
+        R_LOG(`Attempting to click seat: ${seatElement.title}`);
+        seatElement.click();
+
+        return new Promise((resolve) => {
+            const timeoutId = setTimeout(() => {
+                R_WARN(`Timeout waiting for seat ${seatElement.title} to be selected after ${SEAT_CONFIRMATION_TIMEOUT_MS}ms.`);
+                observer.disconnect();
+                resolve({ title: seatElement.title, success: false, reason: 'timeout' });
+            }, SEAT_CONFIRMATION_TIMEOUT_MS);
+
+            const observer = new MutationObserver((mutationsList, obs) => {
+                for (const mutation of mutationsList) {
+                    if (mutation.type === 'attributes' && mutation.attributeName === 'class') {
+                        const targetNode = mutation.target;
+                        if (targetNode.classList.contains('seat-selected')) {
+                            R_LOG(`✅ Seat ${targetNode.title} successfully selected!`);
+                            clearTimeout(timeoutId);
+                            obs.disconnect();
+                            resolve({ title: targetNode.title, success: true });
+                            return;
+                        }
+                        if (targetNode.classList.contains('seat-booked') || targetNode.disabled) {
+                            R_WARN(`Seat ${targetNode.title} became booked or disabled after click.`);
+                            clearTimeout(timeoutId);
+                            obs.disconnect();
+                            resolve({ title: targetNode.title, success: false, reason: 'booked_or_disabled' });
+                            return;
+                        }
+                    }
+                }
+            });
+            observer.observe(seatElement, { attributes: true });
+        });
+    }
+
+    function pickSeatsWithStrategy(allAvailableSeats, numToPick) {
+        let seatsToClickObjects = [];
+        if (numToPick <= 0 || allAvailableSeats.length === 0) return seatsToClickObjects;
+
+        // Ensure allAvailableSeats are in the {element, title, number} format
+        const formattedAvailableSeats = allAvailableSeats.map(el => ({
+            element: el,
+            title: el.title,
+            number: getSeatNumber(el.title)
+        })).filter(s => s.number !== null).sort((a, b) => a.number - b.number);
+        
+        if (formattedAvailableSeats.length === 0) return seatsToClickObjects;
+
+        const maxSeatNum = Math.max(...formattedAvailableSeats.map(s => s.number), 0);
+        const estimatedBogieSize = maxSeatNum > 0 ? maxSeatNum : 54;
+
+        let preferredSeats = formattedAvailableSeats.filter(
+            seat => seat.number > AVOID_EDGE_SEATS_COUNT && seat.number <= estimatedBogieSize - AVOID_EDGE_SEATS_COUNT
+        );
+
+        // Tier 1.1: Serial in Preferred
+        if (preferredSeats.length >= numToPick) {
+            for (let i = 0; i <= preferredSeats.length - numToPick; i++) {
+                let potentialGroup = preferredSeats.slice(i, i + numToPick);
+                let isSerial = true;
+                for (let j = 0; j < potentialGroup.length - 1; j++) {
+                    if (potentialGroup[j+1].number !== potentialGroup[j].number + 1) {
+                        isSerial = false; break;
+                    }
+                }
+                if (isSerial) return potentialGroup;
+            }
+        }
+        // Tier 1.2: Any N in Preferred
+        if (preferredSeats.length >= numToPick) return preferredSeats.slice(0, numToPick);
+
+        // Tier 2.1: Serial in All Available
+        if (formattedAvailableSeats.length >= numToPick) {
+            for (let i = 0; i <= formattedAvailableSeats.length - numToPick; i++) {
+                let potentialGroup = formattedAvailableSeats.slice(i, i + numToPick);
+                let isSerial = true;
+                for (let j = 0; j < potentialGroup.length - 1; j++) {
+                    if (potentialGroup[j+1].number !== potentialGroup[j].number + 1) {
+                        isSerial = false; break;
+                    }
+                }
+                if (isSerial) return potentialGroup;
+            }
+        }
+        // Tier 2.2: Any N in All Available
+        if (formattedAvailableSeats.length >= numToPick) return formattedAvailableSeats.slice(0, numToPick);
+        
+        // Fallback: Take whatever is available up to numToPick
+        if (formattedAvailableSeats.length > 0) return formattedAvailableSeats.slice(0, Math.min(numToPick, formattedAvailableSeats.length));
+        
+        return []; // Should not happen if formattedAvailableSeats was not empty initially
+    }
+
+
+    async function selectSeats() {
+        if (seatSelectionInProgress) {
+            R_LOG("Seat selection already in progress.");
+            return;
+        }
+        seatSelectionInProgress = true;
+        attemptedSeatTitlesInThisRun.clear(); // Clear for this new selection attempt (e.g. new bogie)
+        R_LOG(`Starting AGGRESSIVE seat selection. Need ${SEATS_TO_SELECT_NUM} seats. System max: ${MAX_SYSTEM_SELECTABLE_SEATS}.`);
+
+        let currentSelectedByDOM = document.querySelectorAll('.seat-wrapper button.btn-seat.seat-selected').length;
+
+        while (currentSelectedByDOM < SEATS_TO_SELECT_NUM) {
+            if (currentSelectedByDOM >= MAX_SYSTEM_SELECTABLE_SEATS) {
+                R_LOG(`System max of ${MAX_SYSTEM_SELECTABLE_SEATS} seats already selected or reached. Stopping.`);
+                break;
+            }
+
+            const seatsStillNeeded = SEATS_TO_SELECT_NUM - currentSelectedByDOM;
+            const systemCanStillTake = MAX_SYSTEM_SELECTABLE_SEATS - currentSelectedByDOM;
+            let numToAttemptThisBatch = Math.min(seatsStillNeeded, systemCanStillTake);
+
+            if (numToAttemptThisBatch <= 0) { // Should be caught by outer while, but defensive
+                R_LOG("No more seats needed or system cannot take more.");
+                break;
+            }
+
+            // Get available seats, EXCLUDING those already attempted in this entire selectSeats() run
+            let freshAvailableSeatElements = getAvailableSeatElements().filter(el => !attemptedSeatTitlesInThisRun.has(el.title));
+
+            if (freshAvailableSeatElements.length === 0) {
+                R_WARN('No more available (and unattempted) seats found to pick from.');
+                break;
+            }
+
+            let seatsForThisBatch = pickSeatsWithStrategy(freshAvailableSeatElements, numToAttemptThisBatch);
+
+            if (seatsForThisBatch.length === 0) {
+                R_WARN(`Strategy couldn't find ${numToAttemptThisBatch} seats from ${freshAvailableSeatElements.length} available. May try smaller batch or stop.`);
+                 if (numToAttemptThisBatch > 1) { // If we were trying for multiple, try for just 1 as a last resort
+                    seatsForThisBatch = pickSeatsWithStrategy(freshAvailableSeatElements, 1);
+                    if (seatsForThisBatch.length === 0) {
+                        R_WARN("Strategy couldn't even find 1 seat. Stopping attempts.");
+                        break;
+                    }
+                    R_LOG("Retrying with a batch of 1 seat.");
+                } else {
+                    R_WARN("Strategy couldn't find even 1 seat. Stopping attempts.");
+                    break;
+                }
+            }
+            
+            R_LOG(`Attempting to click batch of ${seatsForThisBatch.length} seats: ${seatsForThisBatch.map(s => s.title).join(', ')}`);
+
+            let clickPromises = [];
+            for (const seatObj of seatsForThisBatch) {
+                attemptedSeatTitlesInThisRun.add(seatObj.title); // Mark as attempted for this entire run
+                clickPromises.push(clickSeatAndWait(seatObj.element));
+                if (seatsForThisBatch.length > 1) { // Only add delay if clicking multiple
+                    await new Promise(r => setTimeout(r, CLICK_BATCH_DELAY_MS));
+                }
+            }
+
+            const results = await Promise.allSettled(clickPromises);
+            let successfulInBatch = 0;
+            results.forEach(result => {
+                if (result.status === 'fulfilled' && result.value.success) {
+                    successfulInBatch++;
+                } else if (result.status === 'fulfilled') {
+                    R_WARN(`Seat ${result.value.title} failed selection: ${result.value.reason}`);
+                } else { // status === 'rejected'
+                    R_ERR(`Promise for a seat click rejected: ${result.reason}`);
+                }
+            });
+
+            // CRITICAL: Re-evaluate selected count directly from DOM after batch processing
+            currentSelectedByDOM = document.querySelectorAll('.seat-wrapper button.btn-seat.seat-selected').length;
+            R_LOG(`Batch complete. Successful in batch (reported by promises): ${successfulInBatch}. Total selected (from DOM): ${currentSelectedByDOM}. Target: ${SEATS_TO_SELECT_NUM}.`);
+
+            if (currentSelectedByDOM >= SEATS_TO_SELECT_NUM) {
+                R_LOG("Target seat count met or exceeded!");
+                break;
+            }
+            
+            if (seatsForThisBatch.length < numToAttemptThisBatch && currentSelectedByDOM < SEATS_TO_SELECT_NUM) {
+                 R_LOG("Could not pick a full batch, but still need seats. Will retry if seats are available.");
+            }
+
+
+            // If no seats were successfully selected in this batch AND we still need more,
+            // and there were no available seats left to try for a full batch, break to avoid infinite loop.
+            const remainingAvailableAfterAttempt = getAvailableSeatElements().filter(el => !attemptedSeatTitlesInThisRun.has(el.title)).length;
+            if (successfulInBatch === 0 && remainingAvailableAfterAttempt === 0 && currentSelectedByDOM < SEATS_TO_SELECT_NUM) {
+                R_WARN("No seats selected in last batch and no more unattempted seats. Stopping.");
+                break;
+            }
+
+            await new Promise(r => setTimeout(r, POST_BATCH_RETRY_DELAY_MS)); // Pause before next attempt
+        }
+
+        if (currentSelectedByDOM >= SEATS_TO_SELECT_NUM) {
+            R_LOG(`🎉 Successfully selected ${currentSelectedByDOM} (>=${SEATS_TO_SELECT_NUM}) seats!`);
+        } else {
+            R_WARN(`⚠️ Could only select ${currentSelectedByDOM} out of ${SEATS_TO_SELECT_NUM} desired seats.`);
+        }
+        seatSelectionInProgress = false;
+    }
+
+    function waitForSeatMapAndSelect() {
+        R_LOG("Waiting for seat map to load...");
+        if (seatMapObserver) seatMapObserver.disconnect();
+
+        if (getAvailableSeatElements().length > 0) {
+            R_LOG("Seat map already available. Proceeding.");
+            selectSeats();
+            return;
+        }
+
+        const seatMapContainer = document.querySelector('.seat-plan-main') || document.body;
+        let seatMapLoadTimeoutId = setTimeout(() => {
+            R_WARN(`Timeout: Seat map did not load within ${SEAT_MAP_LOAD_TIMEOUT_MS}ms.`);
+            if (seatMapObserver) seatMapObserver.disconnect();
+            seatSelectionInProgress = false;
+        }, SEAT_MAP_LOAD_TIMEOUT_MS);
+
+        seatMapObserver = new MutationObserver((mutationsList, observer) => {
+            if (document.querySelector('.seat-wrapper button.btn-seat')) {
+                R_LOG("Seat map detected!");
+                clearTimeout(seatMapLoadTimeoutId);
+                observer.disconnect();
+                seatMapObserver = null;
+                setTimeout(selectSeats, 150); // Brief pause for full render
+            }
+        });
+        seatMapObserver.observe(seatMapContainer, { childList: true, subtree: true });
+    }
+
+    function selectBestBogie() {
+        const dropdown = document.querySelector('#select-bogie');
+        if (!dropdown) {
+            R_WARN('Bogie dropdown not found yet.');
+            setTimeout(selectBestBogie, 500); return;
+        }
+        if (dropdown.options.length <= 1 && (dropdown.options[0].textContent.includes("Loading") || dropdown.options[0].disabled || dropdown.options[0].value === "")) {
+             R_LOG('Bogie options loading/unavailable...');
+             setTimeout(selectBestBogie, 500); return;
+        }
+
+        let maxSeats = -1, bestOption = null;
+        for (const option of dropdown.options) {
+            if (option.disabled || option.value === "") continue;
+            const seats = parseInt(option.textContent.match(/(\d+)\s*Seat/)?.[1] || "0", 10);
+            if (seats > maxSeats) { maxSeats = seats; bestOption = option; }
+        }
+
+        if (bestOption) {
+            if (dropdown.value !== bestOption.value) {
+                R_LOG(`✅ Selecting best bogie: ${bestOption.textContent}`);
+                dropdown.value = bestOption.value;
+                dropdown.dispatchEvent(new Event('change', { bubbles: true }));
+            } else {
+                R_LOG(`Best bogie ${bestOption.textContent} already selected.`);
+            }
+            seatSelectionInProgress = false;
+            waitForSeatMapAndSelect();
+        } else { R_WARN('No valid bogie options with seats found.'); }
+    }
+
+    mainObserver = new MutationObserver(() => {
+        const trainHeaders = document.querySelectorAll('h2');
+        let foundTargetTrainCard = false;
+        for (const h2 of trainHeaders) {
+            if (h2.textContent.includes(TARGET_TRAIN)) {
+                const trainCard = h2.closest('.trip-name')?.parentElement;
+                if (trainCard) {
+                    foundTargetTrainCard = true;
+                    const seatBlocks = trainCard.querySelectorAll('.seat-class-and-fare');
+                    for (const seat of seatBlocks) {
+                        if (seat.querySelector('.seat-class-name')?.textContent.trim() === TARGET_SEAT_CLASS) {
+                            const bookBtn = seat.closest('.seat-class-and-fare')?.nextElementSibling?.querySelector('.book-now-btn');
+                            if (bookBtn && !bookBtn.disabled) {
+                                R_LOG('🚀 BOOK NOW button found! Clicking...');
+                                bookBtn.click();
+                                mainObserver.disconnect();
+                                setTimeout(selectBestBogie, DELAY_AFTER_BOOK_NOW_CLICK_MS);
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!foundTargetTrainCard && document.querySelector('#select-bogie') && !seatSelectionInProgress && !seatMapObserver) {
+            R_LOG("Bogie dropdown found, BOOK NOW likely processed. Attempting bogie/seat selection.");
+            if (mainObserver) mainObserver.disconnect();
+            selectBestBogie();
+        }
+    });
+
+    R_LOG(`👀 Watching for '${TARGET_TRAIN}' - '${TARGET_SEAT_CLASS}'. Will select ${SEATS_TO_SELECT_NUM} seat(s).`);
+    mainObserver.observe(document.body, { childList: true, subtree: true });
+})();

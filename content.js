@@ -63,6 +63,43 @@
     });
   }
 
+  // Handle service charge popup that appears after bogie selection
+  async function handleServiceChargePopup() {
+    const popup = document.querySelector(
+      ".swal2-popup.swal2-modal.swal2-icon-info.swal2-show"
+    );
+
+    if (!popup) {
+      return false;
+    }
+
+    const message =
+      popup.querySelector(".swal2-html-container")?.textContent || "";
+
+    // Check if this is the service charge popup
+    if (
+      message.includes("Additional")
+      // message.includes("Service Charge") &&
+      // message.includes("20%")
+    ) {
+      R_LOG("Service charge popup detected. Clicking OKAY to proceed...");
+
+      const okayButton = popup.querySelector("button.swal2-confirm");
+      if (okayButton) {
+        okayButton.click();
+        R_LOG("✓ Service charge popup OKAY button clicked");
+
+        // Wait a moment for the popup to disappear and seat map to load
+        await new Promise((r) => setTimeout(r, 500));
+        return true;
+      } else {
+        R_WARN("Service charge popup found but OKAY button not found");
+      }
+    }
+
+    return false;
+  }
+
   // Handle early booking popup - optimized for reliability
   async function handleEarlyBookingPopup(trainConfig) {
     if (!extension.enabled) {
@@ -902,6 +939,15 @@
             R_LOG(` Selecting best bogie: ${bestOption.textContent}`);
             dropdown.value = bestOption.value;
             dropdown.dispatchEvent(new Event("change", { bubbles: true }));
+
+            // Wait a moment for any popup to appear after bogie selection
+            await new Promise((r) => setTimeout(r, 500));
+
+            // Check if service charge popup appeared
+            const serviceChargePopupHandled = await handleServiceChargePopup();
+            if (serviceChargePopupHandled) {
+              R_LOG("Service charge popup handled after bogie selection.");
+            }
           } else {
             R_LOG(`Best bogie ${bestOption.textContent} already selected.`);
           }
@@ -928,6 +974,14 @@
           await handleEarlyBookingPopup(extension.currentConfig);
           // After handling popup, restart bogie selection
           continue;
+        }
+
+        // Check if service charge popup appeared during bogie selection
+        const serviceChargePopupHandled = await handleServiceChargePopup();
+        if (serviceChargePopupHandled) {
+          R_LOG("Service charge popup handled. Proceeding to seat selection.");
+          waitForSeatMapAndSelect();
+          return;
         }
 
         // Wait a bit before trying again, increasing time with each attempt
